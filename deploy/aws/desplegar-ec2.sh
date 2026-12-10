@@ -109,20 +109,19 @@ done
 echo "Esperando a que nat pase los chequeos (el resto necesita salida a Internet)..." >&2
 aws_ ec2 wait instance-status-ok --instance-ids "$NAT_ID"
 
-# --- 2. SG propio de gw-aws: 80 abierto (reto ACME); el 443 lo abre permisos-e3.sh
+# --- 2. SG propio de gw-aws: 443 privado lo abre permisos-e3.sh
 GW_SG="$(aws_ ec2 describe-security-groups \
   --filters "Name=vpc-id,Values=$VPC_ID" "Name=group-name,Values=vidalstore-gw-aws" \
   --query 'SecurityGroups[0].GroupId' --output text)"
 if [[ "$GW_SG" == "None" ]]; then
   GW_SG="$(aws_ ec2 create-security-group --vpc-id "$VPC_ID" --group-name vidalstore-gw-aws \
-    --description "gw-aws: 80 ACME, 443 solo gw-azure" \
+    --description "gw-aws: HTTPS privado solo desde gw-azure por VPN" \
     --tag-specifications "$(tag_spec security-group vidalstore-gw-aws-sg)" \
     --query GroupId --output text)"
-  aws_ ec2 authorize-security-group-ingress --group-id "$GW_SG" --protocol tcp --port 80 --cidr 0.0.0.0/0 >/dev/null
 fi
 
 # --- 3. las 7 restantes ------------------------------------------------------
-GW_ID="$(lanzar gw-aws "$PUBLIC_SUBNET" 10.0.1.10 gateway "$TIPO_BORDE" "$SECURITY_GROUP $GW_SG" publica)"
+GW_ID="$(lanzar gw-aws "$APP_SUBNET" 10.0.11.30 gateway "$TIPO_BORDE" "$SECURITY_GROUP $GW_SG")"
 lanzar servicios "$APP_SUBNET"    10.0.11.10 servicios "$TIPO_APP" "$SECURITY_GROUP" >/dev/null
 lanzar gestion   "$APP_SUBNET"    10.0.11.20 gestion   "$TIPO_APP" "$SECURITY_GROUP" >/dev/null
 lanzar mq-1      "$DATA_SUBNET_A" 10.0.21.10 kafka-rabbitmq-1 "$TIPO_APP" "$SECURITY_GROUP" >/dev/null
@@ -130,26 +129,13 @@ lanzar mq-2      "$DATA_SUBNET_B" 10.0.22.10 kafka-rabbitmq-2 "$TIPO_APP" "$SECU
 lanzar mq-3      "$DATA_SUBNET_A" 10.0.21.11 kafka-rabbitmq-3 "$TIPO_APP" "$SECURITY_GROUP" >/dev/null
 lanzar datos     "$DATA_SUBNET_A" 10.0.21.20 postgres "$TIPO_APP" "$SECURITY_GROUP" >/dev/null
 
-# --- 4. Elastic IP de gw-aws -------------------------------------------------
-aws_ ec2 wait instance-running --instance-ids "$GW_ID"
-ALLOC="$(aws_ ec2 describe-addresses --filters "Name=tag:Name,Values=vidalstore-gw-aws-eip" \
-  --query 'Addresses[0].AllocationId' --output text)"
-if [[ "$ALLOC" == "None" ]]; then
-  ALLOC="$(aws_ ec2 allocate-address --domain vpc \
-    --tag-specifications "$(tag_spec elastic-ip vidalstore-gw-aws-eip)" \
-    --query AllocationId --output text)"
-fi
-aws_ ec2 associate-address --instance-id "$GW_ID" --allocation-id "$ALLOC" --allow-reassociation >/dev/null
-EIP="$(aws_ ec2 describe-addresses --allocation-ids "$ALLOC" --query 'Addresses[0].PublicIp' --output text)"
-DOMINIO="${EIP//./-}.sslip.io"
-
 N="$(aws_ ec2 describe-instances --filters "Name=instance-state-name,Values=pending,running" \
   --query 'length(Reservations[].Instances[])' --output text)"
 echo
 echo "Instancias pending/running en la cuenta: $N (maximo 8)"
 [[ "$N" -le 8 ]] || echo "AVISO: hay mas de 8; apaga o termina las sobrantes."
 echo "GW_SG=$GW_SG"
-echo "EIP=$EIP"
-echo "AWS_URL=https://$DOMINIO"
+echo "GW_AWS_PRIVATE_IP=10.0.11.30"
+echo "AWS_URL=https://10.0.11.30"
 echo
-echo "Siguiente: gh variable set AWS_URL --repo roldemix/vidalstore-plataforma --body \"https://$DOMINIO\""
+echo "gw-aws queda en la subred privada; desplegar el VPN y aplicar permisos-e3.sh."

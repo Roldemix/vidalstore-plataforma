@@ -5,11 +5,8 @@ services:
   borde:
     image: caddy:2-alpine
     restart: unless-stopped
-    environment:
-      DOMINIO: ${DOMINIO:?definir en /opt/vidalstore/gw-aws/.env}
     ports:
-      - "80:80"
-      - "443:443"
+      - "10.0.11.30:443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-datos:/data

@@ -1,5 +1,5 @@
 # Unico borde publico: Let's Encrypt (HTTP-01 por el 80), sitio en 443.
-# /v1/* viaja por HTTPS publico al borde de AWS (sslip.io, cert real).
+# /v1/* viaja por la VPN a la IP privada del borde de AWS.
 {
 	email {$ACME_EMAIL}
 }
@@ -8,7 +8,13 @@
 	encode zstd gzip
 
 	handle /v1/* {
-		reverse_proxy {$AWS_URL}
+		reverse_proxy {$AWS_URL} {
+			header_up Host gw-aws.vidalstore.internal
+			transport http {
+				tls_server_name gw-aws.vidalstore.internal
+				tls_trust_pool file /etc/caddy/aws-ca.crt
+			}
+		}
 	}
 
 	handle {

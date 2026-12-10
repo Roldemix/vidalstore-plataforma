@@ -29,6 +29,7 @@ services:
       AWS_URL: ${AWS_URL:?definir en /opt/vidalstore/secretos/gw-azure.env}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /opt/vidalstore/certs/aws-ca.crt:/etc/caddy/aws-ca.crt:ro
       - caddy-datos:/data
       - caddy-config:/config
 

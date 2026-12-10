@@ -11,7 +11,7 @@ VidalStore se despliega en dos nubes. **AWS (us-east-1, Learner Lab)** aloja los
 | Repositorio de infraestructura | `roldemix/vidalstore-plataforma` (privado) |
 | Imágenes | `ghcr.io/roldemix/vidalstore-*` (7 paquetes públicos) |
 | Sitio público | `https://vidalstore-ep3.northcentralus.cloudapp.azure.com` |
-| Borde AWS | `https://54-225-233-40.sslip.io` (Elastic IP `54.225.233.40`) |
+| Borde AWS | `10.0.11.30` (privado; TLS interno para `gw-aws.vidalstore.internal`) |
 
 # 2. Arquitectura
 
@@ -20,22 +20,22 @@ VidalStore se despliega en dos nubes. **AWS (us-east-1, Learner Lab)** aloja los
 | Instancia | Subred / IP privada | Función |
 |---|---|---|
 | `vidalstore-nat` | pública, 10.0.1.5 | Salida a Internet de las subredes privadas (instancia NAT, sin NAT Gateway) |
-| `vidalstore-gw-aws` | pública, 10.0.1.10 | Caddy con certificado automático; 443 solo desde `gw-azure` |
+| `vidalstore-gw-aws` | app, 10.0.11.30 | Caddy con TLS interno; sin IP pública |
 | `vidalstore-servicios` | app, 10.0.11.10 | Gateway y servicios de aplicación |
 | `vidalstore-gestion` | app, 10.0.11.20 | `vidalstore-admin`, Kafka UI y runner `aws` |
 | `vidalstore-mq-1/2/3` | datos, 10.0.21.10 / 10.0.22.10 / 10.0.21.11 | Kafka y RabbitMQ |
 | `vidalstore-datos` | datos, 10.0.21.20 | PostgreSQL |
 
-Todas usan `LabInstanceProfile`, sin SSH ni llaves: se administran con AWS Systems Manager (Session Manager). Se verificó que las 8 aparecen `Online` en SSM.
+Las instancias activas usan `LabInstanceProfile`, sin SSH ni llaves: se administran con AWS Systems Manager (Session Manager).
 
 ## 2.2 Azure
 
 | VM | IP | Función |
 |---|---|---|
-| `gw-azure` | 10.1.1.10 / pública `20.221.220.67` | Borde público: Caddy (TLS), frontend, reenvío y NAT de `bff` |
+| `gw-azure` | 10.1.1.10 / pública `20.221.220.67` | Único borde público: Caddy (TLS) y frontend |
 | `bff` | 10.1.2.10 (sin IP pública) | BFF y runner `azure` |
 
-Red `vnet-vidalstore` (10.1.0.0/16) con las subredes `snet-gw` y `snet-bff`. `bff` sale a Internet y a AWS por `gw-azure` (ruta definida por el usuario con reenvío y `MASQUERADE`). Región `northcentralus` por la política de la suscripción Azure for Students (cuota de 6 vCPU; se usan 4).
+Red `vnet-vidalstore` (10.1.0.0/16) con las subredes `snet-gw` y `snet-bff`. La ruta de `bff` a `10.0.0.0/16` usa el Virtual Network Gateway de Azure y la VPN IPsec hacia AWS; `gw-azure` no hace NAT para ese tráfico. El túnel principal está conectado y el segundo sigue abajo.
 
 # 3. Cumplimiento de las reglas
 
@@ -57,7 +57,7 @@ OK ghcr.io/roldemix/vidalstore-frontend:643b9e9a712cb218e07144d998f9cfd36e88acbd
 |---|---|
 | `BUCKET` | `vidalstore-ep3-roldemix-20261120` |
 | `FRONTEND_URL` | `https://vidalstore-ep3.northcentralus.cloudapp.azure.com` |
-| `AWS_URL` | `https://54-225-233-40.sslip.io` |
+| `AWS_URL` | `https://10.0.11.30` (la Variable de GitHub aún debe actualizarse desde el valor anterior) |
 
 **Secretos en las nubes.**
 
@@ -71,7 +71,9 @@ OK ghcr.io/roldemix/vidalstore-frontend:643b9e9a712cb218e07144d998f9cfd36e88acbd
 | `aws-gestion` | `aws` | `gestion` (Amazon Linux; `git`, `libicu`, `tar`) | `aws ssm send-command` a `servicios`, `gestion` y `gw-aws`, con su rol IAM |
 | `azure-bff` | `azure` | `bff` (Ubuntu, privada) | Local en `bff`; SSH dentro de la VNet a `gw-azure` con una llave generada en `bff` |
 
-**Red y HTTPS.** El Security Group de `gw-aws` abre el 80 (reto ACME) y el 443 solo a `20.221.220.67/32`; no hay 22 abierto en ninguna máquina. `gw-aws` usa Caddy con el dominio `<ip-con-guiones>.sslip.io`. `gw-azure` usa Caddy en `network_mode: host` con `DOMINIO=vidalstore-ep3.northcentralus.cloudapp.azure.com`. No se usa `aws-ca.crt`.
+**Red y HTTPS.** `gw-aws` está en `10.0.11.30`, sin IP pública; su Security Group permite 443 únicamente desde `gw-azure` (`10.1.1.10/32`). No hay 80 público ni 22 abierto. `gw-aws` sirve `gw-aws.vidalstore.internal` con `tls internal`. `gw-azure` usa Caddy en `network_mode: host` con `DOMINIO=vidalstore-ep3.northcentralus.cloudapp.azure.com`; su conexión a AWS usa `AWS_URL=https://10.0.11.30`, pero configura el SNI y el encabezado `Host` como `gw-aws.vidalstore.internal`. La CA raíz se monta en `/etc/caddy/aws-ca.crt` y se valida con `tls_trust_pool`.
+
+**Pendiente antes del próximo workflow.** La Variable `AWS_URL` del repositorio GitHub todavía apunta a `https://54-225-233-40.sslip.io`; actualizarla a `https://10.0.11.30` después de integrar estos cambios, para que el siguiente despliegue no vuelva a usar el borde antiguo.
 
 # 4. Flujo de despliegue
 
@@ -84,11 +86,14 @@ OK ghcr.io/roldemix/vidalstore-frontend:643b9e9a712cb218e07144d998f9cfd36e88acbd
 
 Estado del último run: **[completar: URL del run y resultado de los 4 jobs]**.
 
-## 4.1 Certificado real en `gw-aws`
+## 4.1 TLS privado en `gw-aws`
 
-El Caddyfile de `gw-aws` arranca en modo *staging* (`acme_ca` de pruebas). Cuando el certificado de pruebas sale bien, se comenta esa línea, se hace merge y el workflow reinicia Caddy con `--force-recreate`, sin borrar el volumen `/data`.
-
-**[completar: emisor antes (STAGING) y después (Let's Encrypt/ZeroSSL)]**
+`gw-aws` usa la CA local de Caddy (`tls internal`) para emitir el certificado de
+`gw-aws.vidalstore.internal`. El volumen `/data` conserva la CA; el workflow
+extrae su raíz y la instala en `gw-azure` como
+`/opt/vidalstore/certs/aws-ca.crt`. La conexión usa la IP privada, con SNI y
+`Host` explícitos, porque los clientes TLS no envían SNI al conectarse a una
+dirección IP literal.
 
 # 5. Acceso a las herramientas
 

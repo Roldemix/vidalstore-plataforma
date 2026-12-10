@@ -38,9 +38,16 @@ az network nsg rule create --resource-group "$RG" --nsg-name nsg-bff --name bff-
 # bff sale a Internet y a AWS por gw-azure (reenvio + MASQUERADE). Sin IP publica,
 # bff no tiene otra salida (descargas de Docker, runner de GitHub, imagenes).
 az network route-table create --resource-group "$RG" --name rt-bff-gw --output none
-az network route-table route create --resource-group "$RG" --route-table-name rt-bff-gw \
-  --name aws --address-prefix 10.0.0.0/16 --next-hop-type VirtualAppliance \
-  --next-hop-ip-address 10.1.1.10 --output none
+AWS_ROUTE="$(az network route-table route show --resource-group "$RG" --route-table-name rt-bff-gw \
+  --name aws --query nextHopType --output tsv 2>/dev/null || true)"
+if [[ "$AWS_ROUTE" != "VirtualNetworkGateway" ]]; then
+  if [[ -n "$AWS_ROUTE" ]]; then
+    az network route-table route delete --resource-group "$RG" --route-table-name rt-bff-gw \
+      --name aws --output none
+  fi
+  az network route-table route create --resource-group "$RG" --route-table-name rt-bff-gw \
+    --name aws --address-prefix 10.0.0.0/16 --next-hop-type VirtualNetworkGateway --output none
+fi
 az network route-table route create --resource-group "$RG" --route-table-name rt-bff-gw \
   --name internet --address-prefix 0.0.0.0/0 --next-hop-type VirtualAppliance \
   --next-hop-ip-address 10.1.1.10 --output none

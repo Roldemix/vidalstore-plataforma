@@ -1,0 +1,23 @@
+name: vidalstore-datos
+
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:?DB_USER debe estar en /vidalstore/servicios.env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD debe estar en /vidalstore/servicios.env}
+      POSTGRES_DB: ${DB_NAME:-vidalstore}
+    ports:
+      - "10.0.21.20:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ../../../postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  postgres-data:

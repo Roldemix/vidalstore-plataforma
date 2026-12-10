@@ -8,6 +8,8 @@ on:
     branches: [main]
     paths:
       - deploy/**
+      - postgres/**
+      - rabbitmq/**
       - .github/workflows/desplegar.yml
   workflow_dispatch:
 
@@ -36,7 +38,7 @@ jobs:
           done
 
       - name: Sintaxis de scripts
-        run: for f in deploy/aws/*.sh deploy/azure/*.sh; do bash -n "$f"; done
+        run: find deploy/aws deploy/azure -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
 
       - name: Versiones y descarga sin login
         run: |
@@ -56,10 +58,12 @@ jobs:
           done
 
   aws:
-    name: AWS (servicios, gestion y gw-aws)
+    name: AWS (datos, mensajeria, servicios, gestion y gw-aws)
     needs: validar
     # Runner en `gestion`; despliega con su rol IAM por Session Manager (sin SSH).
     runs-on: [self-hosted, linux, aws]
+    outputs:
+      aws_ca_cert_b64: ${{ steps.deploy.outputs.aws_ca_cert_b64 }}
     env:
       AWS_DEFAULT_REGION: us-east-1
       AWS_URL: ${{ vars.AWS_URL }}
@@ -67,12 +71,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Desplegar por Session Manager
+        id: deploy
         run: |
           set -euo pipefail
           [[ "$AWS_URL" == https://* ]] || { echo "::error::AWS_URL vacia o invalida"; exit 1; }
           VERS="$(grep -E '^[A-Z0-9_]+=' deploy/versiones.env | base64 -w0)"
-          DOMINIO="${AWS_URL#https://}"; DOMINIO="${DOMINIO%/}"
-
           enviar() { # $1 = nombre de la maquina, $2 = script local
             local id cmd st
             id="$(aws ec2 describe-instances \
@@ -93,6 +96,8 @@ jobs:
             [[ "$st" == "Success" ]] || { echo "::error::$1: $st"; return 1; }
           }
 
+          bash deploy/aws/desplegar-stateful.sh
+
           # Servicios y gestion: el .env sale de Parameter Store con el rol de la instancia.
           for m in servicios gestion; do
             cat >"$RUNNER_TEMP/$m.sh" <<EOS
@@ -111,12 +116,11 @@ jobs:
             enviar "$m" "$RUNNER_TEMP/$m.sh"
           done
 
-          # gw-aws: Caddy + dominio sslip.io. Solo viajan compose y Caddyfile.
+          # gw-aws: borde TLS privado; solo viajan compose y Caddyfile.
           cat >"$RUNNER_TEMP/gw-aws.sh" <<EOS
           set -euo pipefail
           install -d /opt/vidalstore/gw-aws
           cd /opt/vidalstore/gw-aws
-          echo 'DOMINIO=$DOMINIO' > .env
           echo '$(base64 -w0 deploy/aws/gw-aws/compose.yml)' | base64 -d > compose.yml
           echo '$(base64 -w0 deploy/aws/gw-aws/Caddyfile)' | base64 -d > Caddyfile
           docker compose pull
@@ -125,11 +129,33 @@ jobs:
           sed -i 's/^          //' "$RUNNER_TEMP/gw-aws.sh"
           enviar gw-aws "$RUNNER_TEMP/gw-aws.sh"
 
+          GW_ID="$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=vidalstore-gw-aws" "Name=instance-state-name,Values=running" \
+            --query 'Reservations[0].Instances[0].InstanceId' --output text)"
+          CA_CMD="$(aws ssm send-command --document-name AWS-RunShellScript --instance-ids "$GW_ID" \
+            --timeout-seconds 120 \
+            --parameters "{\"commands\":[\"curl -k --silent --output /dev/null --resolve gw-aws.vidalstore.internal:443:10.0.11.30 https://gw-aws.vidalstore.internal/ && docker cp vidalstore-gw-aws-borde-1:/data/caddy/pki/authorities/local/root.crt /tmp/aws-ca.crt >/dev/null && base64 -w0 /tmp/aws-ca.crt\"]}" \
+            --query Command.CommandId --output text)"
+          for _ in $(seq 1 24); do
+            CA_STATUS="$(aws ssm get-command-invocation --command-id "$CA_CMD" --instance-id "$GW_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)"
+            case "$CA_STATUS" in Success|Failed|TimedOut|Cancelled) break;; esac
+            sleep 5
+          done
+          [[ "$CA_STATUS" == Success ]] || { echo "::error::No se pudo obtener la CA interna de gw-aws ($CA_STATUS)"; exit 1; }
+          AWS_CA_CERT_B64="$(aws ssm get-command-invocation --command-id "$CA_CMD" --instance-id "$GW_ID" \
+            --query StandardOutputContent --output text | tr -d '\r\n')"
+          [[ -n "$AWS_CA_CERT_B64" && "$AWS_CA_CERT_B64" != "None" ]] || { echo "::error::La CA interna esta vacia"; exit 1; }
+          echo "aws_ca_cert_b64=$AWS_CA_CERT_B64" >> "$GITHUB_OUTPUT"
+
   azure:
     name: Azure (bff y gw-azure)
-    needs: validar
+    needs: [validar, aws]
     # Runner en `bff` (privada): despliega local y salta por SSH a gw-azure.
     runs-on: [self-hosted, linux, azure]
+    env:
+      AWS_URL: ${{ vars.AWS_URL }}
+      AWS_CA_CERT_B64: ${{ needs.aws.outputs.aws_ca_cert_b64 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -145,19 +171,24 @@ jobs:
       - name: gw-azure (SSH dentro de la VNet)
         run: |
           set -euo pipefail
+          [[ -n "$AWS_CA_CERT_B64" ]] || { echo "::error::Falta la CA interna de gw-aws"; exit 1; }
+          printf '%s' "$AWS_CA_CERT_B64" | base64 -d > "$RUNNER_TEMP/aws-ca.crt"
+          SSH_KEY="$HOME/.ssh/gw_azure_ed25519"
           SSH="ssh -i $HOME/.ssh/gw_azure_ed25519 -o StrictHostKeyChecking=accept-new azureuser@10.1.1.10"
+          scp -i "$SSH_KEY" -o StrictHostKeyChecking=accept-new \
+            "$RUNNER_TEMP/aws-ca.crt" azureuser@10.1.1.10:/tmp/aws-ca.crt
+          rm -f "$RUNNER_TEMP/aws-ca.crt"
+          $SSH "sudo install -d -m 755 /opt/vidalstore/certs && sudo install -o root -g root -m 644 /tmp/aws-ca.crt /opt/vidalstore/certs/aws-ca.crt && rm -f /tmp/aws-ca.crt"
           $SSH "cat > /opt/vidalstore/gw-azure/compose.yml" < deploy/azure/gw-azure/compose.yml
           $SSH "cat > /opt/vidalstore/gw-azure/Caddyfile" < deploy/azure/gw-azure/Caddyfile
-          $SSH "cd /opt/vidalstore/gw-azure && export REGISTRO='$REGISTRO' FRONTEND_VERSION='$FRONTEND_VERSION' && docker compose --env-file /opt/vidalstore/secretos/gw-azure.env pull && docker compose --env-file /opt/vidalstore/secretos/gw-azure.env up -d --remove-orphans && docker compose --env-file /opt/vidalstore/secretos/gw-azure.env restart borde"
+          $SSH "cd /opt/vidalstore/gw-azure && export REGISTRO='$REGISTRO' FRONTEND_VERSION='$FRONTEND_VERSION' AWS_URL='$AWS_URL' && docker compose --env-file /opt/vidalstore/secretos/gw-azure.env pull && docker compose --env-file /opt/vidalstore/secretos/gw-azure.env up -d --remove-orphans && docker compose --env-file /opt/vidalstore/secretos/gw-azure.env restart borde"
 
   humo:
     name: Humo
     needs: [aws, azure]
-    # Desde bff: su salida a Internet es la IP publica de gw-azure, la unica que
-    # el 443 de gw-aws acepta.
+    # Desde bff se prueba el sitio a traves de gw-azure, unico origen permitido por gw-aws.
     runs-on: [self-hosted, linux, azure]
     env:
-      AWS_URL: ${{ vars.AWS_URL }}
       FRONTEND_URL: ${{ vars.FRONTEND_URL }}
     steps:
       - name: Comprobar sitio y cadena
@@ -176,13 +207,4 @@ jobs:
           # Directo a la IP privada de gw-azure (evita el hairpin desde bff); SNI y cert reales.
           sonda 30 --resolve "$H:443:10.1.1.10" "https://$H/" || exit 1
 
-          CERT_AWS=real
-          if ! sonda 6 "$AWS_URL/v1/"; then
-            CERT_AWS=staging
-            echo "::warning::El certificado de gw-aws no es de confianza (staging). Probando con -k."
-            sonda 6 -k "$AWS_URL/v1/" || exit 1
-          fi
-          if ! sonda 6 --resolve "$H:443:10.1.1.10" "https://$H/v1/"; then
-            [[ "$CERT_AWS" == staging ]] && echo "::warning::/v1 via gw-azure falla hasta activar el certificado real en gw-aws" \
-              || exit 1
-          fi
+          sonda 6 --resolve "$H:443:10.1.1.10" "https://$H/v1/" || exit 1

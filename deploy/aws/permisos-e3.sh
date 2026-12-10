@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Reglas de red de AWS para la EP3.
-#   gw-aws:  80 abierto (reto ACME); 443 SOLO desde la IP publica de gw-azure.
-#   interno: 3001/3002/3010 desde la VNet de Azure; nada abierto a Internet; 22 cerrado.
-# Uso: GW_AZURE_IP=<ip publica de gw-azure> VPC_ID=vpc-... bash deploy/aws/permisos-e3.sh
+#   gw-aws: 443 SOLO desde la IP privada de gw-azure; sin 80 ni 22.
+#   interno: 3001/3002/3010 desde la VNet de Azure; nada abierto a Internet.
+# Uso: VPC_ID=vpc-... bash deploy/aws/permisos-e3.sh
 set -euo pipefail
 
 REGION="${AWS_REGION:-us-east-1}"
 VPC_ID="${VPC_ID:?Definir VPC_ID}"
-GW_AZURE_IP="${GW_AZURE_IP:?Definir GW_AZURE_IP (IP publica de gw-azure)}"
+GW_AZURE_PRIVATE_IP="${GW_AZURE_PRIVATE_IP:-10.1.1.10}"
 ORIGEN="${ORIGEN_AZURE:-10.1.0.0/16}"
 
 sg_id() {
@@ -32,9 +32,14 @@ permitir "$SG_INT" 3002 "$ORIGEN" "bff a licencias"
 permitir "$SG_INT" 3010 "$ORIGEN" "bff a eventos"
 
 # SG de gw-aws
-permitir "$SG_GW" 80 0.0.0.0/0 "reto ACME"
+quitar   "$SG_GW" 80 0.0.0.0/0
 quitar   "$SG_GW" 443 0.0.0.0/0
-permitir "$SG_GW" 443 "$GW_AZURE_IP/32" "solo gw-azure"
+for cidr in $(aws --region "$REGION" ec2 describe-security-groups --group-ids "$SG_GW" \
+  --query 'SecurityGroups[0].IpPermissions[?FromPort==`443`].IpRanges[].CidrIp' --output text); do
+  [[ "$cidr" == "$GW_AZURE_PRIVATE_IP/32" ]] || quitar "$SG_GW" 443 "$cidr"
+done
+quitar "$SG_GW" 443 "$GW_AZURE_PRIVATE_IP/32"
+permitir "$SG_GW" 443 "$GW_AZURE_PRIVATE_IP/32" "solo gw-azure por VPN"
 
 for sg in "$SG_INT" "$SG_GW"; do
   echo "== $sg"
