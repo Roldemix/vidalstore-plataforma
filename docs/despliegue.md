@@ -57,7 +57,7 @@ OK ghcr.io/roldemix/vidalstore-frontend:643b9e9a712cb218e07144d998f9cfd36e88acbd
 |---|---|
 | `BUCKET` | `vidalstore-ep3-roldemix-20261120` |
 | `FRONTEND_URL` | `https://vidalstore-ep3.northcentralus.cloudapp.azure.com` |
-| `AWS_URL` | `https://10.0.11.30` (la Variable de GitHub aún debe actualizarse desde el valor anterior) |
+| `AWS_URL` | `https://10.0.11.30` |
 
 **Secretos en las nubes.**
 
@@ -73,7 +73,7 @@ OK ghcr.io/roldemix/vidalstore-frontend:643b9e9a712cb218e07144d998f9cfd36e88acbd
 
 **Red y HTTPS.** `gw-aws` está en `10.0.11.30`, sin IP pública; su Security Group permite 443 únicamente desde `gw-azure` (`10.1.1.10/32`). No hay 80 público ni 22 abierto. `gw-aws` sirve `gw-aws.vidalstore.internal` con `tls internal`. `gw-azure` usa Caddy en `network_mode: host` con `DOMINIO=vidalstore-ep3.northcentralus.cloudapp.azure.com`; su conexión a AWS usa `AWS_URL=https://10.0.11.30`, pero configura el SNI y el encabezado `Host` como `gw-aws.vidalstore.internal`. La CA raíz se monta en `/etc/caddy/aws-ca.crt` y se valida con `tls_trust_pool`.
 
-**Pendiente antes del próximo workflow.** La Variable `AWS_URL` del repositorio GitHub todavía apunta a `https://54-225-233-40.sslip.io`; actualizarla a `https://10.0.11.30` después de integrar estos cambios, para que el siguiente despliegue no vuelva a usar el borde antiguo.
+**Acceso público.** `gw-azure` sirve el frontend por `https://vidalstore-ep3.northcentralus.cloudapp.azure.com` y por la IP estática `20.221.220.67`. Caddy obtiene y renueva automáticamente un certificado Let's Encrypt de perfil `shortlived` para la IP; el puerto 80 permanece abierto para validar y renovar ese certificado. La aplicación requiere iniciar sesión o registrarse con Cognito.
 
 # 4. Flujo de despliegue
 
@@ -84,7 +84,7 @@ OK ghcr.io/roldemix/vidalstore-frontend:643b9e9a712cb218e07144d998f9cfd36e88acbd
 3. **azure** (runner `azure`): despliega el BFF en local y `gw-azure` por SSH.
 4. **humo** (runner `azure`): comprueba el sitio y el borde de AWS; la salida de `bff` pasa por la IP de `gw-azure`, la única que acepta el 443 de `gw-aws`.
 
-Estado del último run: **[completar: URL del run y resultado de los 4 jobs]**.
+El estado y los logs de cada despliegue se consultan en la ejecución más reciente del workflow `Desplegar` en GitHub Actions.
 
 ## 4.1 TLS privado en `gw-aws`
 

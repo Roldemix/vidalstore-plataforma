@@ -2,11 +2,10 @@
 # /v1/* viaja por la VPN a la IP privada del borde de AWS.
 {
 	email {$ACME_EMAIL}
+	default_sni 20.221.220.67
 }
 
-{$DOMINIO} {
-	encode zstd gzip
-
+(proxy) {
 	handle /v1/* {
 		reverse_proxy {$AWS_URL} {
 			header_up Host gw-aws.vidalstore.internal
@@ -20,4 +19,19 @@
 	handle {
 		reverse_proxy 127.0.0.1:8080
 	}
+}
+
+{$DOMINIO} {
+	encode zstd gzip
+	import proxy
+}
+
+20.221.220.67 {
+	encode zstd gzip
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+	import proxy
 }

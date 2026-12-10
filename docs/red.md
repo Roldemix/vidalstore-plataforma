@@ -42,8 +42,8 @@ VNet `10.1.0.0/16`.
 | `snet-gw` | `10.1.1.0/24` | `gw-azure` (`10.1.1.10`) | Caddy público, frontend y HTTPS |
 | `snet-bff` | `10.1.2.0/24` | `bff` (`10.1.2.10`) | BFF privado |
 
-`gw-azure` tiene la única IP pública (estática) y el NSG `nsg-gw` abre 80 y
-443. El NSG `nsg-bff` solo permite 8081 desde `10.1.1.0/24` (gw-azure) y desde
+`gw-azure` tiene la única IP pública (estática) `20.221.220.67` y el NSG
+`nsg-gw` abre 80 y 443. El NSG `nsg-bff` solo permite 8081 desde `10.1.1.0/24` (gw-azure) y desde
 `10.0.0.0/16` (el gateway de AWS, que llega por la ruta privada). El 22 no se
 abre en ninguna de las dos: se usa `az vm run-command`.
 
@@ -55,7 +55,9 @@ sigue abajo, por lo que la redundancia aún no está completa.
 ## Nombres y certificados
 
 - `gw-azure` publica `vidalstore-ep3.northcentralus.cloudapp.azure.com`.
-  Let's Encrypt emite el certificado por HTTP-01 en el puerto 80.
+  Let's Encrypt emite el certificado por HTTP-01 en el puerto 80. La IP
+  `20.221.220.67` también tiene HTTPS público, con un certificado IP de perfil
+  `shortlived` que Caddy renueva automáticamente.
 - `gw-aws` usa `tls internal` de Caddy para `gw-aws.vidalstore.internal`.
   Azure conecta a la IP privada `10.0.11.30`, enviando ese nombre como SNI y
   `Host`. La CA raíz se copia a `gw-azure` en
